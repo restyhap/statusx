@@ -701,9 +701,9 @@ enum Str {
     }
 
     static var bgWhite: String {
-        L10n.pick(["Plain white (testing)", "纯白（测试）", "純白（測試）", "순백(테스트)",
-                   "Reinweiß (Test)", "Blanc pur (test)", "Blanco puro (prueba)",
-                   "Branco puro (teste)", "Чистый белый (тест)"])
+        L10n.pick(["Plain (no blur)", "纯色（无毛玻璃）", "純色（無毛玻璃）", "단색(블러 없음)",
+                   "Einfarbig (ohne Blur)", "Uni (sans flou)", "Liso (sin desenfoque)",
+                   "Simples (sem desfoque)", "Однотонный (без размытия)"])
     }
 
     static var sortOrder: String {

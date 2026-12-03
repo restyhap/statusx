@@ -14,7 +14,7 @@ struct Config: Codable {
     var metricSettings: [String: MetricSettings]? = nil
     /// 组件的显示顺序（全部 6 个组件，含未启用的）；不写 = 默认顺序
     var metricOrder: [String]? = nil
-    /// 面板背景：`popover` = 系统毛玻璃（正式版）｜`white` = 纯白（测试/截图用）。
+    /// 面板背景：`popover` = 系统毛玻璃（正式版）｜`white` = 无毛玻璃纯色底（浅色淡蓝白 / 深色近黑）。
     /// 不写等于 popover，所以老配置文件不受影响。
     var panelBackground: String? = nil
     /// 登录项（开机自启）。写入系统，不靠这个字段生效，只用于回显状态。

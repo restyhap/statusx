@@ -5,18 +5,8 @@ final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// 白底模式的背景：极浅的蓝白渐变
-final class GradientBackground: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12)
-        path.addClip()
-        NSGradient(starting: NSColor(calibratedRed: 0.89, green: 0.95, blue: 0.99, alpha: 1),
-                   ending: NSColor.white)?.draw(in: bounds, angle: -90)
-    }
-}
-
 /// 面板里的一张卡片：圆角、细边、内部竖直堆叠
-final class CardView: NSView {
+final class CardView: ThemedLayerView {
     private let stack = NSStackView()
 
     init(spacing: CGFloat = 8, padding: CGFloat = 14) {
@@ -25,13 +15,8 @@ final class CardView: NSView {
         layer?.cornerRadius = 10
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor(calibratedWhite: 0.45, alpha: 0.18).cgColor
-        // 深色外观下 labelColor 是白字：卡片底不能写死纯白（白底白字看不清）。
-        // controlBackgroundColor 跟外观走，浅色模式近白、深色模式深灰，与 labelColor 恒成对比。
-        // CALayer 的 bg color 不会随外观自动刷新：panel 重建 / 深浅切换时由 `refreshCardColor()` 重写一次。
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
         translatesAutoresizingMaskIntoConstraints = false
-        refreshCardColor()
+        applyTheme()
 
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -48,10 +33,14 @@ final class CardView: NSView {
 
     required init?(coder: NSCoder) { fatalError("不支持 nib") }
 
-    /// 深浅外观切换时 CALayer 不会自己跟 system colour 变：手动重写一次底色
-    func refreshCardColor() {
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+    /// 深浅外观切换时 CALayer 不会自己跟动态颜色变：手动重写一次底色
+    override func applyTheme() {
+        layer?.backgroundColor = cgColor(Theme.cardBackground)
+        layer?.borderColor = cgColor(Theme.cardBorder)
     }
+
+    /// 兼容旧调用点
+    func refreshCardColor() { applyTheme() }
 
     /// 加一行满宽内容
     func addRow(_ view: NSView) {
@@ -193,13 +182,15 @@ enum Panel {
     }
 }
 
-/// 深浅外观切换后把所有卡片底色跟上
+/// 深浅外观切换后把所有卡片底色跟上（含动态颜色视图）
 extension FoldedPanel {
     /// 遍历 root 里的卡片重写底色（白底白字的问题正出在这层）
     func refreshCardColors() {
-        for v in root.arrangedSubviews {
-            (v as? CardView)?.refreshCardColor()
+        func walk(_ v: NSView) {
+            (v as? ThemedLayerView)?.applyTheme()
+            v.subviews.forEach(walk)
         }
+        walk(root)
     }
 }
 
@@ -297,11 +288,12 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
             blur.material = .popover
             blur.blendingMode = .behindWindow
             blur.state = .active
+            // 不锁定外观：跟随系统深浅（锁定成 aqua 就会出现深色模式还是白底）
+            blur.appearance = nil
             bg = blur
         case .white:
-            bg = GradientBackground()
-            // 浅底必须配浅色外观，否则深色模式下的文字会看不见
-            appearance = NSAppearance(named: .aqua)
+            // 纯色模式：浅色淡蓝白、深色近黑灰，由 ThemedBackgroundView 按系统外观切换
+            bg = ThemedBackgroundView()
         }
         bg.wantsLayer = true
         bg.layer?.cornerRadius = 12
@@ -360,10 +352,7 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
         label.lineBreakMode = .byWordWrapping
         label.maximumNumberOfLines = 3
         label.preferredMaxLayoutWidth = panelWidth - 48
-        let box = NSView()
-        box.wantsLayer = true
-        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
-        box.layer?.cornerRadius = 6
+        let box = ThemeColorView(color: Theme.toastBackground, cornerRadius: 6)
         box.translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(label)
@@ -679,17 +668,11 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
 
     /// 细进度条（0…1），用于 CPU / 内存 / 硬盘 / 电池的占用
     private func usageBar(_ fraction: Double) -> NSView {
-        let track = NSView()
-        track.wantsLayer = true
-        track.layer?.cornerRadius = 2
-        track.layer?.backgroundColor = NSColor(calibratedWhite: 0.5, alpha: 0.18).cgColor
+        let track = ThemeColorView(color: Theme.track, cornerRadius: 2)
         track.translatesAutoresizingMaskIntoConstraints = false
         track.heightAnchor.constraint(equalToConstant: 4).isActive = true
 
-        let fill = NSView()
-        fill.wantsLayer = true
-        fill.layer?.cornerRadius = 2
-        fill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.75).cgColor
+        let fill = ThemeColorView(color: Theme.barFill, cornerRadius: 2)
         fill.translatesAutoresizingMaskIntoConstraints = false
         track.addSubview(fill)
         NSLayoutConstraint.activate([

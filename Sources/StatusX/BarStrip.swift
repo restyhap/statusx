@@ -195,12 +195,14 @@ enum BarStrip {
         "\(Int((v * 100).rounded()))%"
     }
 
-    /// 速率压成 3–4 个字符：1.2M / 320k / 48
+    /// 速率压成 3–4 个字符：1.2M / 320k / 0K
+    /// 空闲时没有流量也返回 0K 而不是空串——带子里的数值槽始终保留，网络图标不会因为「没数据」而左右跳。
     static func rateText(_ bytes: Double) -> String {
         if bytes >= 1_000_000 { return String(format: "%.1fM", bytes / 1_000_000) }
         if bytes >= 10_000 { return String(format: "%.0fk", bytes / 1_000) }
         if bytes >= 1_000 { return String(format: "%.1fk", bytes / 1_000) }
-        return "\(Int(bytes))"
+        if bytes < 1 { return "0K" }
+        return "\(Int(bytes.rounded()))"
     }
 
     static func fanText(_ rpm: Double) -> String {
@@ -234,8 +236,8 @@ enum BarStrip {
         case (.memory, "used"):   return percentText(s.memory)
         case (.memory, "free"):   return bytesText(s.memFree)
         case (.memory, "total"):  return bytesText(s.memTotal)
-        case (.network, "down"):  return s.netDown >= 1 ? "↓" + rateText(s.netDown) : nil
-        case (.network, "up"):    return s.netUp >= 1 ? "↑" + rateText(s.netUp) : nil
+        case (.network, "down"):  return "↓" + rateText(s.netDown)
+        case (.network, "up"):    return "↑" + rateText(s.netUp)
         case (.disk, "usage"):    return percentText(s.disk)
         case (.disk, "free"):     return bytesText(s.diskFree)
         case (.disk, "total"):    return bytesText(s.diskTotal)
@@ -310,12 +312,17 @@ enum BarStrip {
     /// 图表固定宽度
     static let chartWidth: CGFloat = 18
 
-    /// 组件宽度：统一的左列宽 + 间距 + 右侧数值
+    /// 组件宽度：统一的左列宽 + 间距 + 右侧数值。
+    /// 数值宽度按「最宽可能值」预留，而不是按当前读数：否则 0K → 1.2M 一变，
+    /// 块宽就变，整条带子的图标会左右跳（2026-12 实测的跳动问题）。
     private static func blockWidth(_ kind: MetricKind, _ s: MetricSnapshot,
                                    settings: [MetricKind: MetricSettings], dark: Bool, leftW: CGFloat) -> CGFloat {
         guard let slot = valueSlot(kind, s, settings: settings) else { return leftW }
+        let cfg = settings[kind] ?? .defaults(kind)
+        let shown = cfg.showChart ? 1 : MetricCatalog.maxLines
+        let ids = Array(cfg.values.prefix(shown))
         let attrs = attributes(for: slot.fontSize, dark: dark)
-        var vw = slot.lines.map { ceil(($0 as NSString).size(withAttributes: attrs).width) }.max() ?? 0
+        var vw = ids.map { ceil((reserveText(kind, $0) as NSString).size(withAttributes: attrs).width) }.max() ?? 0
         if slot.chart != nil { vw = max(vw, chartWidth) }
         return leftW + valueGap + vw
     }

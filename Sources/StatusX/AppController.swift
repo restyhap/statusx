@@ -124,8 +124,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             BarStrip.resetDarkCache()
             guard let self else { return }
-            self.panel?.refreshCardColors()
             self.renderStrip(width: self.placer.width)
+            // 通知到达时 NSApp.effectiveAppearance 可能还是旧值：等一拍再按新外观重写卡片/进度条底色
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self else { return }
+                self.panel?.refreshCardColors()
+                self.panel?.contentView?.needsDisplay = true
+                self.renderStrip(width: self.placer.width)
+            }
         }
 
         relayout(reason: "启动")
@@ -235,17 +241,25 @@ final class AppController: NSObject, NSApplicationDelegate {
         // 宽度由 Placer 校准后固定（≤310）；这里只按它画，绝不自己改 item.length。
         // 这样 2 秒一次的指标刷新不会带着状态项伸缩，也不会把它重新推进溢出区。
         let target = max(Placer.probeWidth, min(Placer.maxWidth, width))
+        // 调试/截图：STATUSX_STRIP_WIDTH=310 强制按指定宽度渲染（不影响状态项真实长度）
+        let renderW: CGFloat = {
+            if let raw = ProcessInfo.processInfo.environment["STATUSX_STRIP_WIDTH"],
+               let v = Double(raw), v > 10 {
+                return max(Placer.probeWidth, min(Placer.maxWidth, CGFloat(v)))
+            }
+            return target
+        }()
         // 一个组件都塞不进时画小标识，别留一条看不见的空白
         let oneFits: Bool = {
             guard let first = kinds.first else { return false }
             return BarStrip.contentWidth(metrics: metricSnapshot, items: [first],
-                                         settings: settings, dark: dark) <= target - 2
+                                         settings: settings, dark: dark) <= renderW - 2
         }()
         let image = oneFits
             ? BarStrip.make(dark: dark, metrics: metricSnapshot,
                             items: kinds,
                             settings: settings,
-                            maxWidth: max(1, target - 2),
+                            maxWidth: max(1, renderW - 2),
                             fillWidth: true)
             : BarStrip.glyph(dark: dark)
         // 状态项比带子宽时按钮会把自己的图居中；改成贴左的子视图，右侧留白仍整段可点
