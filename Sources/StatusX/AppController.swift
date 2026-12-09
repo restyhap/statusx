@@ -332,8 +332,19 @@ final class AppController: NSObject, NSApplicationDelegate {
         // 只做差集：退出的丢掉、新开的补扫，其余复用缓存
         let all = MBar.refreshCached()
         let t1 = CFAbsoluteTimeGetCurrent()
-        let me = all.first { $0.pid == getpid() }
-        let myX = me?.frame.origin.x ?? Self.leftHint(all)
+        // 自己的位置必须现读：`refreshCached()` 对已知 pid 只复用旧 frame，
+        // ⌘-拖拽挪动图标后缓存仍是移动前的坐标，面板会停在原处（2026-12-09 实测：
+        // 缓存 x=1247，实时 x=1456，面板左偏 209px）。
+        // 优先 AX（能确认项真在栏上）；没有辅助功能权限时退回状态项窗口的真实 frame。
+        let cachedSelf = all.first { $0.pid == getpid() }
+        let liveSelf = MBar.own()
+        let myX = liveSelf?.frame.origin.x
+            ?? item.button?.window?.frame.minX
+            ?? cachedSelf?.frame.origin.x
+            ?? Self.leftHint(all)
+        if let old = cachedSelf?.frame.origin.x, abs(old - myX) >= 2 {
+            Log.line("状态项位置已变：缓存 x=\(Int(old)) → 实时 x=\(Int(myX))")
+        }
         let limit = Placer.zoneStart
         // `position` = 保持扫描顺序（AX 子元素顺序就是栏上从左到右的真实顺序）；
         // `name` = 按名称排。折叠项的 AX 帧是假坐标，不能按 x 排。
