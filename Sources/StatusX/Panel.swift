@@ -232,13 +232,6 @@ final class SparklineView: NSView {
 /// 折叠区面板：卡片式分区（顶部标题栏 + 状态卡片 + 已折叠列表卡片）
 final class FoldedPanel: NSPanel, NSWindowDelegate {
 
-    /// 面板要展示的实时数据
-    struct Stats {
-        var width: CGFloat      // StatusX 自身宽度
-        var folded: Int         // 被折进 << 的 App 数
-        var kept: Int           // 仍留在栏上的 App 数
-    }
-
     /// 面板背景模式。正式版用 `popover`（系统毛玻璃），测试/截图用 `white`。
     enum Background: String {
         case popover
@@ -260,7 +253,6 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
 
     private var onOpenSettings: (() -> Void)?
     private var onQuit: (() -> Void)?
-    private var onPick: ((MBItem) -> Void)?
 
     init(background: Background, width: CGFloat, maxRows: Int, showStats: Bool) {
         self.panelWidth = width
@@ -1014,50 +1006,5 @@ final class ClickProxy: NSObject {
 
     @objc func fire(_ sender: AnyObject) {
         handlers[ObjectIdentifier(sender)]?()
-    }
-}
-
-/// App 图标缓存。
-/// 每次 rebuild 都要给每个折叠项取图标，逐个走 LaunchServices 太慢；
-/// 排布结束时后台预热一次，点击弹窗时就全是缓存命中。
-final class IconCache {
-    static let shared = IconCache()
-
-    private var cache: [String: NSImage] = [:]
-    private let lock = NSLock()
-
-    func icon(for bundleID: String) -> NSImage? {
-        lock.lock()
-        let hit = cache[bundleID]
-        lock.unlock()
-        if let hit { return hit }
-
-        guard let img = load(bundleID) else { return nil }
-        lock.lock()
-        cache[bundleID] = img
-        lock.unlock()
-        return img
-    }
-
-    /// 后台预热（不阻塞主线程）
-    func prefetch(_ bundleIDs: [String]) {
-        lock.lock()
-        let miss = Set(bundleIDs).filter { cache[$0] == nil }
-        lock.unlock()
-        guard !miss.isEmpty else { return }
-
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            for id in miss { _ = self.icon(for: id) }
-            Log.line("图标预热 \(miss.count) 个完成")
-        }
-    }
-
-    private func load(_ bundleID: String) -> NSImage? {
-        guard !bundleID.isEmpty,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-        let img = NSWorkspace.shared.icon(forFile: url.path)
-        img.size = NSSize(width: 16, height: 16)
-        return img
     }
 }

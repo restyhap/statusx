@@ -28,7 +28,7 @@ ln -s /Applications "$STAGE/Applications"
 RW="$(mktemp -u -t statusx-XXXXXX).dmg"
 hdiutil create -quiet -volname "$VOL" -srcfolder "$STAGE" -fs HFS+ -format UDRW -ov "$RW" >/dev/null
 MOUNT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW" 2>/dev/null \
-         | grep -o '/Volumes/[^ ]*' | head -1)"
+         | awk -F '\t' '$NF ~ /^\/Volumes\// { print $NF; exit }')"
 
 if [ -n "$MOUNT" ]; then
     # 3. 窗口布局（Finder 不可用时忽略，不影响可安装性）

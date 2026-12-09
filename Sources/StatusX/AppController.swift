@@ -35,14 +35,9 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         L10n.apply(config)
-        Log.line("===== StatusX 启动 ===== AX=\(MBar.trusted()) 屏宽=\(MBar.screenRightEdge()) 语言=\(L10n.lang.rawValue) 配置语言=\(config.language ?? "nil")")
+        Log.line("===== StatusX 启动 ===== 屏宽=\(NSScreen.main?.frame.width ?? 0) 语言=\(L10n.lang.rawValue) 配置语言=\(config.language ?? "nil")")
         Log.line("配置：带宽上限 \(Int(config.bandWidth))px（实际宽度由菜单栏可用槽位决定，菜单栏顺序由用户 ⌘+拖拽自行调整）")
-
-        // 辅助功能权限只影响「读取/点击别人的菜单栏图标」这类旧能力；
-        // 指标带子、面板、设置都不需要它——没有权限也必须正常起栏，不能直接 return。
-        if !MBar.trusted() {
-            Log.line("无辅助功能权限（带宽改用窗口位置判断；折叠项扫描与点击能力不可用）")
-        }
+        // 不依赖辅助功能权限：带宽校准、折叠判断、面板定位都只看自己的状态项窗口位置。
 
         // 先按最窄宽度落地再校准：创建时就申请 310 的话，菜单栏放不下时系统会把它
         // 直接推到刘海下面/收进 <<，之后再改窄也不会回到栏上（2026-11-15 实测）。
@@ -171,11 +166,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         placer.settle(reason: reason) { [weak self] _ in
             guard let self else { return }
             self.busy = false
-            // 后台预热图标，免得点开面板时才逐个查
-            DispatchQueue.global(qos: .utility).async {
-                let ids = MBar.knownBundleIDs()
-                DispatchQueue.main.async { IconCache.shared.prefetch(ids) }
-            }
         }
     }
 
@@ -329,31 +319,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         metricSnapshot.topCPU = tops.cpu
         metricSnapshot.topMem = tops.mem
         let t0 = CFAbsoluteTimeGetCurrent()
-        // 只做差集：退出的丢掉、新开的补扫，其余复用缓存
-        let all = MBar.refreshCached()
-        let t1 = CFAbsoluteTimeGetCurrent()
-        // 自己的位置必须现读：`refreshCached()` 对已知 pid 只复用旧 frame，
-        // ⌘-拖拽挪动图标后缓存仍是移动前的坐标，面板会停在原处（2026-12-09 实测：
-        // 缓存 x=1247，实时 x=1456，面板左偏 209px）。
-        // 优先 AX（能确认项真在栏上）；没有辅助功能权限时退回状态项窗口的真实 frame。
-        let cachedSelf = all.first { $0.pid == getpid() }
-        let liveSelf = MBar.own()
-        let myX = liveSelf?.frame.origin.x
-            ?? item.button?.window?.frame.minX
-            ?? cachedSelf?.frame.origin.x
-            ?? Self.leftHint(all)
-        if let old = cachedSelf?.frame.origin.x, abs(old - myX) >= 2 {
-            Log.line("状态项位置已变：缓存 x=\(Int(old)) → 实时 x=\(Int(myX))")
-        }
-        let limit = Placer.zoneStart
-        // `position` = 保持扫描顺序（AX 子元素顺序就是栏上从左到右的真实顺序）；
-        // `name` = 按名称排。折叠项的 AX 帧是假坐标，不能按 x 排。
-        let foldedRaw = all.filter {
-            !$0.isSystemBar && $0.pid != getpid() && ($0.frame.origin.x < limit + 1 || $0.frame.origin.x < myX)
-        }
-        let folded = (config.panelSort == "position")
-            ? foldedRaw
-            : foldedRaw.sorted { $0.appName.localizedStandardCompare($1.appName) == .orderedAscending }
+        // 锚点只用状态项窗口的真实 frame：⌘-拖拽移动图标后窗口位置立即更新，
+        // 不需要扫描菜单栏，也不需要辅助功能权限（坐标来自窗口服务器）。
+        let myX = item.button?.window?.frame.minX ?? Placer.zoneStart
 
         let p = panelForConfig()
         p.rebuild(snapshot: metricSnapshot,
@@ -362,7 +330,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                   onOpenSettings: { [weak self] in self?.openSettings() },
                   onQuit: { NSApp.terminate(nil) })
 
-        let maxX = MBar.screenRightEdge() - p.frame.width - 8
+        let maxX = (NSScreen.main?.frame.width ?? 0) - p.frame.width - 8
         let x = min(max(8, myX - 60), max(8, maxX))
         let y = NSScreen.main!.frame.height - 39 - 8 - p.frame.height
         p.setFrameOrigin(NSPoint(x: x, y: max(8, y)))
@@ -371,9 +339,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         p.orderFrontRegardless()
         startOutsideClickMonitor()
         Log.line("面板 frame \(p.frame) key=\(p.isKeyWindow)")
-        let t2 = CFAbsoluteTimeGetCurrent()
-        Log.line(String(format: "弹窗 %.0fms（扫描 %.0fms，%d 项）",
-                        (t2 - t0) * 1000, (t1 - t0) * 1000, folded.count))
+        Log.line(String(format: "弹窗 %.0fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000))
     }
 
     /// 按当前配置取面板；外观相关配置变了就重建
@@ -495,20 +461,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    private var foldChecked = false
     private var foldHintShown = false
 
     /// 菜单栏里放不下时，macOS 会把整条状态项收进溢出区（`<<` / `>>`），栏上就一片空白。
     /// 宽度怎么调都救不回来（位置由系统决定），所以只确认一次，然后把「怎么让它重新出现」讲清楚。
     private func checkFolded() {
-        foldChecked = true
         let f = item?.button?.window?.frame
-        let ax = MBar.own()
-        // 窗口 frame 不可靠：被 `<<` 收起时它仍可能停在屏幕内（实测 x=1162 w=318 却画不出来），
-        // 有 AX 权限时必须以「extras 列表里有没有自己」为准。
-        let visible = MBar.trusted() ? (ax != nil) : placer.isVisible
+        let visible = placer.isVisible
         let geom = f.map { "x=\(Int($0.origin.x)) w=\(Int($0.width))" } ?? "无窗口"
-        Log.line("带子自检：\(geom) AX=\(ax == nil ? "无" : "有") 视口左缘=\(Int(Placer.zoneStart)) → \(visible ? "可见" : "被折叠/推走")")
+        Log.line("带子自检：\(geom) 视口左缘=\(Int(Placer.zoneStart)) → \(visible ? "可见" : "被折叠/推走")")
         guard !visible else { return }
         Log.line("带子被系统收进溢出区（\(geom)，视口左缘 \(Int(Placer.zoneStart))）")
         guard ProcessInfo.processInfo.environment["STATUSX_NO_FOLD_HINT"] == nil else { return }
@@ -590,107 +551,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    private static func leftHint(_ all: [MBItem]) -> CGFloat {
-        Placer.zoneStart
-    }
-
     /// 配置里的背景名 → 面板背景模式；写错或没写都退回正式版的毛玻璃
     private static func panelBackground(_ raw: String?) -> FoldedPanel.Background {
         FoldedPanel.Background(rawValue: raw ?? "popover") ?? .popover
-    }
-
-    /// 点折叠项：先收起面板，再用 AXPress 让系统弹它的原生菜单；
-    /// 个别 App（如 QQ）AXPress 返回成功却不弹菜单，回退为"展开后真实点击"
-    private func pick(_ it: MBItem) {
-        panel?.orderOut(nil)
-        if ProcessInfo.processInfo.environment["SX_FORCE_FALLBACK"] == "1" {
-            Log.line("强制回退路径：\(it.appName)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                self?.revealAndClick(it)
-            }
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            let err = MBar.press(it.element)
-            Log.line("AXPress \(it.appName) → \(err.rawValue)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                guard let self else { return }
-                guard !Self.hasMenuWindow() else { return }
-                Log.line("AXPress 未弹菜单 → 回退：展开后真实点击")
-                self.revealAndClick(it)
-            }
-        }
-    }
-
-    /// 回退路径：把 StatusX 缩到最窄（折叠项全部吐出）→ 点它真实坐标 → 菜单关闭后恢复宽度
-    private func revealAndClick(_ it: MBItem) {
-        guard let item else { return }
-        let saved = item.length
-        item.length = 26
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-            guard let self else { return }
-            let real = MBar.scanAll().first { $0.pid == it.pid && $0.appName == it.appName }
-            guard let real, real.frame.width > 4, real.frame.origin.x > Placer.zoneStart - 2 else {
-                Log.line("展开后仍拿不到 \(it.appName) 的真实坐标，放弃")
-                self.restoreWidth(saved)
-                return
-            }
-            Log.line("展开后点击 \(it.appName) @ \(Int(real.frame.midX)),\(Int(real.frame.midY))")
-            DragSynth.click(at: CGPoint(x: real.frame.midX, y: real.frame.midY))
-            self.waitMenuClosed(remaining: 12, saved: saved)
-        }
-    }
-
-    private func waitMenuClosed(remaining: Double, saved: CGFloat, seen: Bool = false) {
-        let open = Self.hasMenuWindow()
-        let elapsed = 12 - remaining
-
-        if open {
-            schedule(remaining: remaining, saved: saved, seen: true)
-            return
-        }
-        // 菜单已经弹过又关了 → 立刻恢复宽度
-        if seen {
-            restoreWidth(saved)
-            Log.line("菜单已关闭，恢复宽度 \(Int(saved))")
-            return
-        }
-        // 还没见到菜单：给 1.2 秒宽限，再等 3 秒确认没有才放弃
-        if elapsed < 1.2 || remaining > 9 {
-            schedule(remaining: remaining, saved: saved, seen: false)
-            return
-        }
-        restoreWidth(saved)
-        Log.line("\(Int(elapsed))s 内没有菜单窗口，恢复宽度 \(Int(saved))")
-    }
-
-    private func schedule(remaining: Double, saved: CGFloat, seen: Bool) {
-        guard remaining > 0 else {
-            restoreWidth(saved)
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.waitMenuClosed(remaining: remaining - 0.4, saved: saved, seen: seen)
-        }
-    }
-
-    /// 临时缩窄后恢复：改长度会让系统重建按钮，必须重新挂回调和子视图，否则带子会空白
-    private func restoreWidth(_ saved: CGFloat) {
-        item?.length = saved
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-            guard let self else { return }
-            self.configureButton()
-            self.renderStrip(width: saved)
-        }
-    }
-
-    /// 屏幕上是否还有菜单类窗口（layer ≥ 100）
-    static func hasMenuWindow() -> Bool {
-        let opts = CGWindowListOption(arrayLiteral: .optionOnScreenOnly, .excludeDesktopElements)
-        let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.contains { layer in
-            let l = layer[kCGWindowLayer as String] as? Int ?? 0
-            return l >= 100 && l < 1000   // 菜单窗口是 101；Window Server 的状态指示层是 2^31 量级
-        }
     }
 }

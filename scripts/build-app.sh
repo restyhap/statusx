@@ -30,4 +30,4 @@ cp "$ROOT/Packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
 echo "已生成：$APP"
-echo "首次运行需在 系统设置 → 隐私与安全性 → 辅助功能 中勾选 StatusX"
+echo "无需辅助功能权限，直接拖入「应用程序」运行"

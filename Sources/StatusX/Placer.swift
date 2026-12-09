@@ -46,8 +46,8 @@ final class Placer {
     /// 2. 否则二分找「还能长到多宽」：每次改长度后用 AX 确认自己还在 extras 列表里；
     /// 3. 最后停在上界内，再核对一次，不在就退回最窄。
     ///
-    /// 判「在不在栏上」用 AX（`MBar.own()`）：被收进 `<<` 时窗口 frame 可能仍在屏幕内，
-    /// 只有 AX 的 extras 列表能可靠区分（2026-11-15 实测：frame x=1162 看着正常，AX 却没有该项）。
+    /// 判「在不在栏上」看状态项窗口的位置（`isVisible`）：被收进 `<<` 时窗口会被
+    /// 系统推到刘海左侧或屏幕外，只看窗口坐标即可，不需要辅助功能权限。
     func settle(reason: String, completion: @escaping (CGFloat) -> Void) {
         item.length = Self.probeWidth
         // 改长度会让系统异步重建按钮，等布局完成再量
@@ -114,18 +114,12 @@ final class Placer {
     }
 
     /// 项是否真的在菜单栏可见区。
-    /// 有辅助功能权限时以 AX 为准；没有权限时看窗口落在哪里。
+    /// 只看自己的状态项窗口位置：被折叠/推走时系统会把窗口推到刘海左侧或屏幕外。
+    /// 不依赖辅助功能权限；macOS 26 的 CGWindowList 也不再列出自身状态项窗口。
     var isVisible: Bool {
-        if MBar.trusted() {
-            return MBar.own() != nil
-        }
-        // 没有辅助功能权限：macOS 26 的 CGWindowList 不再列出自己的状态项窗口
-        //（实测本进程窗口数 0，窗口服务器兜底永远是 false），改用窗口位置判断：
-        // 放得下时窗口落在刘海右侧（x ≥ zoneStart）；被折叠/推走时系统会把窗口推到
-        // 刘海左侧或屏幕外（实测 600px 时 x=612，zoneStart=1140）。
         guard let f = item.button?.window?.frame else { return false }
         return f.width > 4
             && f.minX >= Placer.zoneStart - 1
-            && f.maxX <= MBar.screenWidth - 4
+            && f.maxX <= (NSScreen.main?.frame.width ?? 0) - 4
     }
 }
