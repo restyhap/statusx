@@ -503,7 +503,7 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
             valueLabels["bat.remain"]?.stringValue = BarStrip.headerTimeText(b)
             valueLabels["bat.health"]?.stringValue = BarStrip.healthPercentText(b)
             valueLabels["bat.condition"]?.stringValue = BarStrip.healthConditionText(b)
-            valueLabels["bat.curcap"]?.stringValue = b.currentCapacity.map { "\($0) mAh" } ?? "—"
+            valueLabels["bat.curcap"]?.stringValue = b.fullCapacity.map { "\($0) mAh" } ?? "—"
             valueLabels["bat.design"]?.stringValue = b.designCapacity.map { "\($0) mAh" } ?? "—"
             valueLabels["bat.cycles"]?.stringValue = b.cycles.map { "\($0)" } ?? "—"
             valueLabels["bat.fulltime"]?.stringValue = BarStrip.fullTimeText(b)
@@ -637,6 +637,92 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
             stack.addArrangedSubview(col)
         }
         return stack
+    }
+
+    /// 电池卡指标单元：`reserves` 是该字段可能出现的较长文案，用于两行共用稳定列宽
+    private struct BatteryCell {
+        let label: String
+        let value: String
+        let reserves: [String]
+        let key: String
+    }
+
+    /// 电池卡两行四列网格：按两行动态内容的最大宽度定列，统一居中，列间距均分
+    private func batteryRows(_ rows: [[BatteryCell]]) -> [NSView] {
+        let labelSize: CGFloat = 10.5
+        let valueSize: CGFloat = 13
+        func textWidth(_ text: String, size: CGFloat, weight: NSFont.Weight) -> CGFloat {
+            let probe = sxLabel(text, size: size, weight: weight)
+            probe.maximumNumberOfLines = 1
+            probe.cell?.usesSingleLineMode = true
+            probe.cell?.wraps = false
+            probe.lineBreakMode = .byTruncatingTail
+            return ceil(probe.fittingSize.width)
+        }
+        let columns = rows.map(\.count).max() ?? 0
+        guard columns > 0 else { return [] }
+        var minWidths = Array(repeating: CGFloat(0), count: columns)
+        var desiredWidths = Array(repeating: CGFloat(0), count: columns)
+        for row in rows {
+            for (i, cell) in row.enumerated() where i < columns {
+                let actual = max(textWidth(cell.label, size: labelSize, weight: .regular),
+                                 textWidth(cell.value, size: valueSize, weight: .medium))
+                minWidths[i] = max(minWidths[i], actual)
+                var desired = actual
+                for reserve in cell.reserves {
+                    desired = max(desired, textWidth(reserve, size: valueSize, weight: .medium))
+                }
+                desiredWidths[i] = max(desiredWidths[i], desired)
+            }
+        }
+        let minGap: CGFloat = 6
+        let gaps = CGFloat(columns - 1)
+        let available = contentWidth - minGap * gaps
+        var widths = desiredWidths
+        if desiredWidths.reduce(0, +) > available {
+            // 优先保住当前真实文案与标签的完整显示；窄宽度下只压缩“未来状态”预留的富余
+            let minSum = minWidths.reduce(0, +)
+            if minSum >= available {
+                let scale = available / max(1, minSum)
+                widths = minWidths.map { max(1, floor($0 * scale)) }
+            } else {
+                let slack = max(1, desiredWidths.reduce(0, +) - minSum)
+                let extra = available - minSum
+                widths = zip(minWidths, desiredWidths).map { minW, desired in
+                    minW + floor((desired - minW) * extra / slack)
+                }
+            }
+        }
+        let gap = max(minGap, (contentWidth - widths.reduce(0, +)) / gaps)
+        return rows.map { cells in
+            let stack = NSStackView()
+            stack.orientation = .horizontal
+            stack.alignment = .top
+            stack.spacing = gap
+            for (i, cell) in cells.enumerated() where i < widths.count {
+                let label = sxLabel(cell.label, size: labelSize, color: .secondaryLabelColor)
+                label.alignment = .center
+                let val = sxLabel(cell.value, size: valueSize, weight: .medium)
+                val.alignment = .center
+                for field in [label, val] {
+                    field.maximumNumberOfLines = 1
+                    field.cell?.usesSingleLineMode = true
+                    field.cell?.wraps = false
+                    field.lineBreakMode = .byTruncatingTail
+                }
+                if !cell.key.isEmpty { _ = reg(cell.key, val) }
+                let col = NSStackView(views: [label, val])
+                col.orientation = .vertical
+                col.alignment = .centerX
+                col.spacing = 2
+                col.translatesAutoresizingMaskIntoConstraints = false
+                col.widthAnchor.constraint(equalToConstant: widths[i]).isActive = true
+                label.widthAnchor.constraint(lessThanOrEqualToConstant: widths[i]).isActive = true
+                val.widthAnchor.constraint(lessThanOrEqualToConstant: widths[i]).isActive = true
+                stack.addArrangedSubview(col)
+            }
+            return stack
+        }
     }
 
     private func kindsRow(_ pairs: [(String, String)]) -> NSView {
@@ -936,18 +1022,37 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
             card.addRow(usageBar(Double(b.percent) / 100))
             card.addRow(sxDivider())
 
-            // 弹窗电池卡固定两行：容量/健康度/状况 + 电源/状态/循环/充满时间
-            card.addRow(evenRow([(Str.pnlCurrentCap, b.currentCapacity.map { "\($0) mAh" } ?? "—"),
-                                 (Str.pnlDesign, b.designCapacity.map { "\($0) mAh" } ?? "—"),
-                                 (Str.pnlHealth, BarStrip.healthPercentText(b)),
-                                 (Str.pnlCondition, BarStrip.healthConditionText(b))],
-                                keys: ["bat.curcap", "bat.design", "bat.health", "bat.condition"]))
+            // 弹窗电池卡固定两行四列：按内容宽度对齐；第二行把充满时间放第三列、循环放第四列，
+            // 让每列宽度与第一行相近，视觉间距更均匀
+            let phases: [BatteryPhase] = [.charging, .full, .onAC, .discharging]
+            let phaseReserves = phases.map(BarStrip.phaseText)
+            let rows = batteryRows([
+                [
+                    BatteryCell(label: Str.pnlActualCap,
+                                value: b.fullCapacity.map { "\($0) mAh" } ?? "—",
+                                reserves: ["99999 mAh"], key: "bat.curcap"),
+                    BatteryCell(label: Str.pnlDesign,
+                                value: b.designCapacity.map { "\($0) mAh" } ?? "—",
+                                reserves: ["99999 mAh"], key: "bat.design"),
+                    BatteryCell(label: Str.pnlHealth, value: BarStrip.healthPercentText(b),
+                                reserves: ["100%"], key: "bat.health"),
+                    BatteryCell(label: Str.pnlCondition, value: BarStrip.healthConditionText(b),
+                                reserves: [Str.pnlGood, Str.pnlFair, Str.pnlPoor], key: "bat.condition")
+                ],
+                [
+                    BatteryCell(label: Str.pnlPower, value: b.onAC ? Str.pnlAdapter : Str.pnlBattery,
+                                reserves: [Str.pnlAdapter, Str.pnlBattery], key: "bat.power"),
+                    BatteryCell(label: Str.pnlState, value: BarStrip.phaseText(b.phase),
+                                reserves: phaseReserves, key: "bat.state"),
+                    BatteryCell(label: Str.pnlFullTime, value: BarStrip.fullTimeText(b),
+                                reserves: ["≈99:59", Str.pnlFull], key: "bat.fulltime"),
+                    BatteryCell(label: Str.pnlCycles, value: b.cycles.map { "\($0)" } ?? "—",
+                                reserves: ["99999"], key: "bat.cycles")
+                ]
+            ])
+            if let first = rows.first { card.addRow(first) }
             card.addRow(sxDivider())
-            card.addRow(evenRow([(Str.pnlPower, b.onAC ? Str.pnlAdapter : Str.pnlBattery),
-                                 (Str.pnlState, BarStrip.phaseText(b.phase)),
-                                 (Str.pnlCycles, b.cycles.map { "\($0)" } ?? "—"),
-                                 (Str.pnlFullTime, BarStrip.fullTimeText(b))],
-                                keys: ["bat.power", "bat.state", "bat.cycles", "bat.fulltime"]))
+            if rows.count > 1 { card.addRow(rows[1]) }
             return card
 
         case .fan:

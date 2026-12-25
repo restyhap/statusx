@@ -426,14 +426,9 @@ enum Str {
                    "Conception", "Diseño", "Design", "Проектная"])
     }
 
-    static var pnlReal: String {
-        L10n.pick(["Full charge", "真实容量", "真實容量", "실제 용량", "Vollstand",
-                   "Charge réelle", "Carga real", "Carga real", "Фактическая"])
-    }
-
-    static var pnlCurrentCap: String {
-        L10n.pick(["Current", "当前容量", "當前容量", "현재 용량", "Aktuell",
-                   "Actuelle", "Actual", "Atual", "Текущая"])
+    static var pnlActualCap: String {
+        L10n.pick(["Actual", "实际容量", "實際容量", "실제 용량", "Kapazität",
+                   "Capacité", "Capacidad", "Capacidade", "Ёмкость"])
     }
 
     static var pnlChargeCurrent: String {
