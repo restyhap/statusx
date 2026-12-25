@@ -250,16 +250,21 @@ enum BarStrip {
         }
     }
 
-    /// 健康度 + 状态：百分比与定性状态合并展示（如「84% 好」）
-    static func healthText(_ b: BatteryState) -> String {
+    /// 健康度（百分比，与「状况」分开两列显示）
+    static func healthPercentText(_ b: BatteryState) -> String {
+        guard let design = b.designCapacity, design > 0,
+              let real = b.fullCapacity, real > 0 else { return "—" }
+        return "\(Int((Double(real) / Double(design) * 100).rounded()))%"
+    }
+
+    /// 电池状况（好 / 一般 / 较差）
+    static func healthConditionText(_ b: BatteryState) -> String {
         guard let design = b.designCapacity, design > 0,
               let real = b.fullCapacity, real > 0 else { return "—" }
         let h = Double(real) / Double(design)
-        let condition: String
-        if h >= 0.8 { condition = Str.pnlGood }
-        else if h >= 0.6 { condition = Str.pnlFair }
-        else { condition = Str.pnlPoor }
-        return "\(Int((h * 100).rounded()))% \(condition)"
+        if h >= 0.8 { return Str.pnlGood }
+        if h >= 0.6 { return Str.pnlFair }
+        return Str.pnlPoor
     }
 
     /// 面板卡片右上角：充电中=电流 + 充满时间（不占弹窗正文行）、用电池=剩余时间、充满 / 接电未充=阶段

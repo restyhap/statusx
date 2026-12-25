@@ -501,7 +501,8 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
         if let b {
             valueLabels["bat.pct"]?.stringValue = "\(b.percent)%"
             valueLabels["bat.remain"]?.stringValue = BarStrip.headerTimeText(b)
-            valueLabels["bat.health"]?.stringValue = BarStrip.healthText(b)
+            valueLabels["bat.health"]?.stringValue = BarStrip.healthPercentText(b)
+            valueLabels["bat.condition"]?.stringValue = BarStrip.healthConditionText(b)
             valueLabels["bat.curcap"]?.stringValue = b.currentCapacity.map { "\($0) mAh" } ?? "—"
             valueLabels["bat.design"]?.stringValue = b.designCapacity.map { "\($0) mAh" } ?? "—"
             valueLabels["bat.cycles"]?.stringValue = b.cycles.map { "\($0)" } ?? "—"
@@ -935,11 +936,12 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
             card.addRow(usageBar(Double(b.percent) / 100))
             card.addRow(sxDivider())
 
-            // 弹窗电池卡固定两行：容量/健康度+状态 + 电源/状态/循环/充满时间
+            // 弹窗电池卡固定两行：容量/健康度/状况 + 电源/状态/循环/充满时间
             card.addRow(evenRow([(Str.pnlCurrentCap, b.currentCapacity.map { "\($0) mAh" } ?? "—"),
                                  (Str.pnlDesign, b.designCapacity.map { "\($0) mAh" } ?? "—"),
-                                 (Str.pnlHealth, BarStrip.healthText(b))],
-                                keys: ["bat.curcap", "bat.design", "bat.health"]))
+                                 (Str.pnlHealth, BarStrip.healthPercentText(b)),
+                                 (Str.pnlCondition, BarStrip.healthConditionText(b))],
+                                keys: ["bat.curcap", "bat.design", "bat.health", "bat.condition"]))
             card.addRow(sxDivider())
             card.addRow(evenRow([(Str.pnlPower, b.onAC ? Str.pnlAdapter : Str.pnlBattery),
                                  (Str.pnlState, BarStrip.phaseText(b.phase)),
