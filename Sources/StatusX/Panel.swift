@@ -500,22 +500,16 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
 
         if let b {
             valueLabels["bat.pct"]?.stringValue = "\(b.percent)%"
-            valueLabels["bat.remain"]?.stringValue = BarStrip.timeText(s.batteryRemaining) ?? ""
-            let design = s.batteryDesign ?? 0
-            let real = s.batteryMax ?? 0
+            valueLabels["bat.remain"]?.stringValue = BarStrip.headerTimeText(b)
+            let design = b.designCapacity ?? 0
+            let real = b.fullCapacity ?? 0
             valueLabels["bat.health"]?.stringValue =
                 design > 0 && real > 0 ? "\(Int((Double(real) / Double(design) * 100).rounded()))%" : "—"
-            valueLabels["bat.design"]?.stringValue = s.batteryDesign.map { "\($0) mAh" } ?? "—"
-            valueLabels["bat.real"]?.stringValue = s.batteryMax.map { "\($0) mAh" } ?? "—"
-            valueLabels["bat.cycles"]?.stringValue = s.batteryCycles.map { "\($0)" } ?? "—"
-            valueLabels["bat.condition"]?.stringValue = {
-                guard design > 0, real > 0 else { return "—" }
-                let h = Double(real) / Double(design)
-                if h >= 0.8 { return Str.pnlGood }
-                if h >= 0.6 { return Str.pnlFair }
-                return Str.pnlPoor
-            }()
-            valueLabels["bat.charging"]?.stringValue = b.charging ? Str.pnlYes : Str.pnlNo
+            valueLabels["bat.curcap"]?.stringValue = b.currentCapacity.map { "\($0) mAh" } ?? "—"
+            valueLabels["bat.design"]?.stringValue = b.designCapacity.map { "\($0) mAh" } ?? "—"
+            valueLabels["bat.cycles"]?.stringValue = b.cycles.map { "\($0)" } ?? "—"
+            valueLabels["bat.fulltime"]?.stringValue = BarStrip.fullTimeText(b)
+            valueLabels["bat.state"]?.stringValue = BarStrip.phaseText(b.phase)
             valueLabels["bat.power"]?.stringValue = b.onAC ? Str.pnlAdapter : Str.pnlBattery
         }
         if ProcessInfo.processInfo.environment["STATUSX_DEBUG_PANEL"] == "4" {
@@ -936,7 +930,7 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
             guard let b = s.battery else { return nil }
             let card = CardView(spacing: 10)
 
-            let remainLabel = reg("bat.remain", sxLabel(BarStrip.timeText(s.batteryRemaining) ?? "",
+            let remainLabel = reg("bat.remain", sxLabel(BarStrip.headerTimeText(b),
                                                         size: 12, color: .secondaryLabelColor))
             card.addRow(sxHStack([sxLabel(Str.bandBattery, size: 13, weight: .bold),
                                   sxSpacer(), remainLabel,
@@ -944,29 +938,22 @@ final class FoldedPanel: NSPanel, NSWindowDelegate {
             card.addRow(usageBar(Double(b.percent) / 100))
             card.addRow(sxDivider())
 
-            let design = s.batteryDesign ?? 0
-            let real = s.batteryMax ?? 0
+            let design = b.designCapacity ?? 0
+            let real = b.fullCapacity ?? 0
             let health = design > 0 && real > 0
                 ? "\(Int((Double(real) / Double(design) * 100).rounded()))%"
                 : "—"
-            card.addRow(evenRow([(Str.pnlHealth, health),
-                                 (Str.pnlReal, s.batteryMax.map { "\($0) mAh" } ?? "—"),
-                                 (Str.pnlDesign, s.batteryDesign.map { "\($0) mAh" } ?? "—")],
-                                keys: ["bat.health", "bat.real", "bat.design"]))
+            // 弹窗电池卡固定两行：容量/健康度 + 电源/状态/循环/充满时间
+            card.addRow(evenRow([(Str.pnlCurrentCap, b.currentCapacity.map { "\($0) mAh" } ?? "—"),
+                                 (Str.pnlDesign, b.designCapacity.map { "\($0) mAh" } ?? "—"),
+                                 (Str.pnlHealth, health)],
+                                keys: ["bat.curcap", "bat.design", "bat.health"]))
             card.addRow(sxDivider())
-
-            let condition: String = {
-                guard design > 0, real > 0 else { return "—" }
-                let h = Double(real) / Double(design)
-                if h >= 0.8 { return Str.pnlGood }
-                if h >= 0.6 { return Str.pnlFair }
-                return Str.pnlPoor
-            }()
             card.addRow(evenRow([(Str.pnlPower, b.onAC ? Str.pnlAdapter : Str.pnlBattery),
-                                 (Str.pnlCondition, condition),
-                                 (Str.pnlCharging, b.charging ? Str.pnlYes : Str.pnlNo),
-                                 (Str.pnlCycles, s.batteryCycles.map { "\($0)" } ?? "—")],
-                                keys: ["bat.power", "bat.condition", "bat.charging", "bat.cycles"]))
+                                 (Str.pnlState, BarStrip.phaseText(b.phase)),
+                                 (Str.pnlCycles, b.cycles.map { "\($0)" } ?? "—"),
+                                 (Str.pnlFullTime, BarStrip.fullTimeText(b))],
+                                keys: ["bat.power", "bat.state", "bat.cycles", "bat.fulltime"]))
             return card
 
         case .fan:

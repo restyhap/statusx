@@ -59,7 +59,8 @@ OSA
 fi
 
 # 4. 压缩
-hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$DMG" >/dev/null
+# 重复构建时覆盖旧的本地产物（只作用于 build/ 下的目标 DMG）
+hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$DMG" -ov >/dev/null
 
 # 5. 给 dmg 文件本身设自定义图标：下载后在 Finder / 下载列表里就是 StatusX 的图标
 ICON="$ROOT/Packaging/AppIcon.icns"

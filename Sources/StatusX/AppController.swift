@@ -20,6 +20,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var lastStripNote = "-"
     /// 上一次渲染的组件顺序（排序变化时做淡入）
     private var lastKinds: [String] = []
+    /// 上次画带子时的电池显示签名：快采样只改未展示的数值时不重画
+    private var lastBatteryStripKey = "-"
 
     /// 最近一次系统指标采样
     private var metricSnapshot = MetricSnapshot.empty
@@ -107,6 +109,18 @@ final class AppController: NSObject, NSApplicationDelegate {
                     Log.line(String(format: "profile 面板刷新：总 %.1f ms（枚举 %.1f / 重建 %.1f）",
                                     (tC - tR) * 1000, (tB - tR) * 1000, (tC - tB) * 1000))
                 }
+            }
+        }
+        // 电池 0.25s 快采样：充/满切换、容量、电流、估算→精确时间立即反映到带子和已打开的面板
+        Metrics.shared.onBatteryChange = { [weak self] b in
+            guard let self else { return }
+            self.metricSnapshot.battery = b
+            self.metricSnapshot.available = Metrics.shared.lastAvailability
+            if self.batteryStripKey() != self.lastBatteryStripKey {
+                self.renderStrip(width: self.placer.width)
+            }
+            if let p = self.panel, p.isVisible {
+                p.refresh(snapshot: self.metricSnapshot, kinds: self.enabledMetrics, settings: self.metricSettingsMap)
             }
         }
         syncMetrics()
@@ -207,6 +221,21 @@ final class AppController: NSObject, NSApplicationDelegate {
         b.action = #selector(togglePanel)
     }
 
+    /// 带子里电池相关显示内容摘要：快速采样只改未展示的数值（例如面板里的电流）时不重画整条带子
+    private func batteryStripKey() -> String {
+        guard enabledMetrics.contains(.battery) else { return "off" }
+        guard let b = metricSnapshot.battery else { return "none" }
+        let cfg = metricSettingsMap[.battery] ?? .defaults(.battery)
+        var parts = ["\(b.percent)", b.phase.rawValue, "\(b.full)", "\(b.onAC)",
+                     "\(cfg.showIcon)", "\(cfg.showText)"]
+        if cfg.showText {
+            for id in cfg.values.prefix(cfg.showChart ? 1 : MetricCatalog.maxLines) {
+                parts.append(BarStrip.valueString(.battery, id, metricSnapshot) ?? "∅")
+            }
+        }
+        return parts.joined(separator: "|")
+    }
+
     /// 按当前宽度重画 StatusX 这条带子：内容就是启用的系统指标（大图标 + 两行文字），
     /// 不再画自己的标识——整条带子都可以点开面板。
     private func renderStrip(width: CGFloat) {
@@ -291,6 +320,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             }
         }
         lastKinds = kindsKey
+        lastBatteryStripKey = batteryStripKey()
         button.needsDisplay = true
         if ProcessInfo.processInfo.environment["STATUSX_DEBUG_BTN"] == "1" {
             if let rep = image.tiffRepresentation, let data = NSBitmapImageRep(data: rep)?.representation(using: .png, properties: [:]) {

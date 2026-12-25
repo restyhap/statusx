@@ -22,14 +22,6 @@ enum MetricKind: String, CaseIterable {
 
 enum NetKind { case wifi, cellular, ethernet, other }
 
-struct BatteryState {
-    var percent: Int
-    /// 正在充电
-    var charging: Bool
-    /// 已接电源（可能充满或在限充，属于「接电但未充电」）
-    var onAC: Bool
-}
-
 /// 一次采样结果
 struct MetricSnapshot {
     var cpu: Double = 0
@@ -53,10 +45,6 @@ struct MetricSnapshot {
     /// 按「应用」聚合后的排行（一个 App 的所有进程合在一起）
     var topCPU: [(name: String, value: Double, pids: [Int32], canQuit: Bool)] = []
     var topMem: [(name: String, value: Double, pids: [Int32], canQuit: Bool)] = []
-    var batteryCycles: Int?
-    var batteryDesign: Int?
-    var batteryMax: Int?
-    var powerSource: String?
     var load1: Double = 0
     var load5: Double = 0
     var load15: Double = 0
@@ -64,7 +52,6 @@ struct MetricSnapshot {
     var memTotal: Double = 0
     var diskFree: Double = 0
     var diskTotal: Double = 0
-    var batteryRemaining: Double?      // 分钟
     /// 最近若干次采样（0…1 归一化），画迷你曲线用
     var history: [MetricKind: [Double]] = [:]
     var battery: BatteryState?
@@ -82,8 +69,14 @@ final class Metrics {
     static let shared = Metrics()
 
     var onChange: ((MetricSnapshot) -> Void)?
+    /// 电池快速采样有变化时单独回调（不重算 CPU/网络/进程排行）
+    var onBatteryChange: ((BatteryState?) -> Void)?
 
     private var timer: Timer?
+    private var batteryTimer: Timer?
+    private let batterySampler = BatterySampler()
+    private var lastBatteryState: BatteryState?
+    private var batterySampled = false
     /// 最近一次采样得到的可用性：设置页和带子都读这份，避免两处各自探测导致结论不一致
     private(set) var lastAvailability: [MetricKind: Bool] = [:]
     private var monitor: NWPathMonitor?
@@ -110,11 +103,62 @@ final class Metrics {
             self?.tick()
         }
         tick()
+        // 电池单独 0.25s 采样：主采样 2s 对充电 / 充满切换太慢；
+        // 刚插电时 IOPS 的整份描述可能还没刷新，直接读 AppleSmartBattery 更及时。
+        let bt = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.batteryTick()
+        }
+        bt.tolerance = 0.05
+        RunLoop.main.add(bt, forMode: .common)
+        batteryTimer = bt
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        batteryTimer?.invalidate()
+        batteryTimer = nil
+    }
+
+    /// 电池快采样：只重读电池；状态 / 容量 / 电流 / 时间有变化才通知界面
+    private func batteryTick() {
+        let old = lastBatteryState
+        let b = refreshBatterySample()
+        guard batterySampled, b != old else { return }
+        onBatteryChange?(b)
+    }
+
+    @discardableResult
+    private func refreshBatterySample() -> BatteryState? {
+        let b = batterySampler.sample()
+        let changed = !batterySampled || b != lastBatteryState
+        if changed {
+            if batterySampled, lastBatteryState?.phase != b?.phase {
+                Log.line("电池状态：\(lastBatteryState?.phase.rawValue ?? "无") → \(b?.phase.rawValue ?? "无")")
+            }
+            if ProcessInfo.processInfo.environment["STATUSX_DEBUG_BATTERY"] == "1" {
+                Log.line(Self.batteryDebugLine(b))
+            }
+            let oldAvailable = lastAvailability[.battery]
+            let nowAvailable = b != nil
+            lastBatteryState = b
+            batterySampled = true
+            if !lastAvailability.isEmpty {
+                lastAvailability[.battery] = nowAvailable
+                if let oldAvailable, oldAvailable != nowAvailable {
+                    Log.line("指标可用性变化：battery → \(nowAvailable ? "可用" : "读不到")")
+                }
+            }
+        }
+        return b
+    }
+
+    private static func batteryDebugLine(_ b: BatteryState?) -> String {
+        guard let b else { return "电池采样：无" }
+        let time: BatteryTime? = b.phase == .charging ? b.timeToFull : b.timeToEmpty
+        let timeNote = time.map { (($0.estimated ? "≈" : "") + String(format: "%.1fmin", $0.minutes)) } ?? "—"
+        let current = b.chargeCurrentMa.map { "\($0)mA" } ?? "—"
+        return "电池采样：\(b.phase.rawValue) \(b.percent)% \(b.currentCapacity ?? 0)/\(b.fullCapacity ?? 0)mAh 电流\(current) 时间\(timeNote)"
     }
 
     private func tick() {
@@ -132,7 +176,7 @@ final class Metrics {
         if now - netPeak.at > 60 || instant > netPeak.rate { netPeak = (instant, now) } else { netPeak.at = now }
         s.netIcon = Self.networkIcon(kind: kind, peakRate: netPeak.rate)
         s.disk = diskUsage()
-        s.battery = battery()
+        s.battery = refreshBatterySample()
         // 风扇停转（0 RPM）时不显示这个组件：等于「当前没有可显示的转速」
         // 能读到就记下来（0 也是有效读数）；「0 转」属于停转，由带子决定不显示，不改可用性
         let rpm = SMC.fanRPM()
@@ -143,7 +187,6 @@ final class Metrics {
         }
         (s.memFree, s.memTotal) = memoryTotals()
         (s.diskFree, s.diskTotal) = diskTotals()
-        s.batteryRemaining = batteryTimeLeft()
         s.gpu = gpuUsage()
         let cpuDetail = cpuBreakdown()
         s.cpuUser = cpuDetail.user; s.cpuSystem = cpuDetail.system; s.cpuNice = cpuDetail.nice
@@ -152,7 +195,6 @@ final class Metrics {
         s.memCached = memDetail.cached; s.memApp = memDetail.app
         s.memWired = memDetail.wired; s.memCompressed = memDetail.compressed
         s.volumes = localVolumes()
-        (s.batteryCycles, s.batteryDesign, s.batteryMax, s.powerSource) = batteryInfo()
 
         if ProcessInfo.processInfo.environment["STATUSX_PROFILE"] == "1" {
             Log.line(String(format: "profile：整轮 %.1f ms", (CFAbsoluteTimeGetCurrent() - tickStart) * 1000))
@@ -353,7 +395,8 @@ final class Metrics {
     /// 采样每 2s 更新一次，设置页不再自己单独探测，否则会出现「设置里禁用、栏上还在显示」）
     func availability() -> [MetricKind: Bool] {
         if !lastAvailability.isEmpty { return lastAvailability }
-        let map = computeAvailability(battery: battery(), fan: SMC.fanRPM())
+        let b = batterySampled ? lastBatteryState : batterySampler.sample()
+        let map = computeAvailability(battery: b, fan: SMC.fanRPM())
         lastAvailability = map
         return map
     }
@@ -461,38 +504,6 @@ final class Metrics {
             out.append((name, Double(total - free), Double(free)))
         }
         return out
-    }
-
-    /// 电池详情：循环次数、设计容量、最大容量、当前电源
-    private func batteryInfo() -> (cycles: Int?, design: Int?, max: Int?, source: String?) {
-        var cycles: Int?, design: Int?, maxCap: Int?
-        if let match = IOServiceMatching("AppleSmartBattery") {
-            let service = IOServiceGetMatchingService(kIOMainPortDefault, match)
-            if service != 0 {
-                var props: Unmanaged<CFMutableDictionary>?
-                if IORegistryEntryCreateCFProperties(service, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-                   let d = props?.takeRetainedValue() as? [String: Any] {
-                    cycles = d["CycleCount"] as? Int
-                    // Apple Silicon 上真实容量在 BatteryData 里（顶层只有百分比 MaxCapacity）
-                    if let bd = d["BatteryData"] as? [String: Any] {
-                        design = bd["DesignCapacity"] as? Int
-                        maxCap = bd["FullChargeCapacity"] as? Int
-                    }
-                    if design == nil { design = d["DesignCapacity"] as? Int }
-                    if maxCap == nil { maxCap = d["AppleRawMaxCapacity"] as? Int }
-                }
-                IOObjectRelease(service)
-            }
-        }
-        var source: String?
-        if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-           let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef],
-           let ps = list.first,
-           let raw = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue(),
-           let desc = raw as? [String: Any] {
-            source = desc[kIOPSPowerSourceStateKey as String] as? String
-        }
-        return (cycles, design, maxCap, source)
     }
 
     /// 只在面板可见时调用：进程枚举约 10–18ms，没必要每 2 秒都跑
@@ -673,21 +684,6 @@ final class Metrics {
         return (free, total)
     }
 
-    /// 电池剩余时间（分钟）：用电池时是「还能用多久」，充电时是「充满还要多久」
-    private func batteryTimeLeft() -> Double? {
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]
-        else { return nil }
-        for ps in list {
-            guard let raw = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue(),
-                  let desc = raw as? [String: Any] else { continue }
-            let charging = (desc[kIOPSIsChargingKey as String] as? Bool) ?? false
-            let key = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
-            if let minutes = desc[key as String] as? Int, minutes > 0 { return Double(minutes) }
-        }
-        return nil
-    }
-
     // MARK: - 硬盘
 
     /// 启动卷已用比例：`1 − 可用 / 总容量`
@@ -697,26 +693,5 @@ final class Metrics {
               let free = (attrs[.systemFreeSize] as? NSNumber)?.doubleValue
         else { return 0 }
         return min(1, max(0, (total - free) / total))
-    }
-
-    // MARK: - 电池
-
-    private func battery() -> BatteryState? {
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]
-        else { return nil }
-        for ps in list {
-            guard let raw = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue(),
-                  let desc = raw as? [String: Any],
-                  let cap = desc[kIOPSCurrentCapacityKey as String] as? Int,
-                  let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int, maxCap > 0
-            else { continue }
-            let charging = (desc[kIOPSIsChargingKey as String] as? Bool) ?? false
-            let onAC = (desc[kIOPSPowerSourceStateKey as String] as? String) == (kIOPSACPowerValue as String)
-            return BatteryState(percent: Int((Double(cap) / Double(maxCap) * 100).rounded()),
-                                charging: charging,
-                                onAC: onAC)
-        }
-        return nil
     }
 }

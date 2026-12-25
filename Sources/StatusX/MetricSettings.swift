@@ -55,7 +55,10 @@ enum MetricCatalog {
                     MetricValueOption(id: "total", label: Str.valTotal)]
         case .battery:
             return [MetricValueOption(id: "percent",   label: Str.valPercent),
-                    MetricValueOption(id: "remaining", label: Str.valRemaining)]
+                    MetricValueOption(id: "remaining", label: Str.valRemaining),
+                    MetricValueOption(id: "fullTime",  label: Str.pnlFullTime),
+                    MetricValueOption(id: "realCap",   label: Str.pnlReal),
+                    MetricValueOption(id: "current",   label: Str.pnlChargeCurrent)]
         case .fan:
             return [MetricValueOption(id: "rpm", label: Str.valRPM)]
         }

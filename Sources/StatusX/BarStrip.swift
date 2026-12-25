@@ -217,11 +217,50 @@ enum BarStrip {
         return String(format: "%.0fM", bytes / 1_000_000)
     }
 
-    /// 分钟 → 3:12
-    static func timeText(_ minutes: Double?) -> String? {
-        guard let m = minutes, m > 0 else { return nil }
-        let h = Int(m) / 60, mi = Int(m) % 60
-        return String(format: "%d:%02d", h, mi)
+    /// 分钟 → 3:12（估算值带 ≈ 前缀，系统精确值不带）
+    static func timeText(_ time: BatteryTime?) -> String? {
+        guard let t = time, t.minutes.isFinite, t.minutes > 0 else { return nil }
+        let m = max(1, Int(t.minutes.rounded()))
+        let core = String(format: "%d:%02d", m / 60, m % 60)
+        return (t.estimated ? "≈" : "") + core
+    }
+
+    /// 电池阶段文案
+    static func phaseText(_ phase: BatteryPhase) -> String {
+        switch phase {
+        case .charging: return Str.pnlCharging
+        case .full: return Str.pnlFull
+        case .onAC: return Str.pnlNotCharging
+        case .discharging: return Str.pnlDischarging
+        }
+    }
+
+    /// 充电电流（mA）：充电时显示实测值，未充电显示 0；读不到显示 —
+    static func chargeCurrentText(_ b: BatteryState, spaced: Bool) -> String {
+        guard let ma = b.chargeCurrentMa else { return "—" }
+        return spaced ? "\(ma) mA" : "\(ma)mA"
+    }
+
+    /// 充满时间：充电中显示估算 / 精确值，充满显示「已充满」，其余「—」
+    static func fullTimeText(_ b: BatteryState) -> String {
+        switch b.phase {
+        case .charging: return timeText(b.timeToFull) ?? "—"
+        case .full: return Str.pnlFull
+        default: return "—"
+        }
+    }
+
+    /// 面板卡片右上角：充电中=电流 + 充满时间（不占弹窗正文行）、用电池=剩余时间、充满 / 接电未充=阶段
+    static func headerTimeText(_ b: BatteryState) -> String {
+        switch b.phase {
+        case .charging:
+            let time = timeText(b.timeToFull) ?? Str.pnlCharging
+            if let ma = b.chargeCurrentMa { return "\(ma)mA \(time)" }
+            return time
+        case .discharging: return timeText(b.timeToEmpty) ?? ""
+        case .full: return Str.pnlFull
+        case .onAC: return Str.pnlNotCharging
+        }
     }
 
     /// 单个数值项 → 显示字符串
@@ -242,7 +281,20 @@ enum BarStrip {
         case (.disk, "free"):     return bytesText(s.diskFree)
         case (.disk, "total"):    return bytesText(s.diskTotal)
         case (.battery, "percent"):   return s.battery.map { "\($0.percent)%" }
-        case (.battery, "remaining"): return timeText(s.batteryRemaining)
+        case (.battery, "remaining"):
+            guard let b = s.battery else { return nil }
+            switch b.phase {
+            case .charging:    return timeText(b.timeToFull)
+            case .discharging: return timeText(b.timeToEmpty)
+            case .full:        return Str.pnlFull
+            case .onAC:        return nil
+            }
+        case (.battery, "fullTime"):
+            return s.battery.map { fullTimeText($0) }
+        case (.battery, "realCap"):
+            return s.battery?.fullCapacity.map { "\($0)mAh" }
+        case (.battery, "current"):
+            return s.battery.map { chargeCurrentText($0, spaced: false) }
         case (.fan, "rpm"):           return (s.fan ?? 0) > 0 ? s.fan.map { fanText($0) } : nil
         default: return nil
         }
@@ -365,7 +417,9 @@ enum BarStrip {
         case (.cpu, "load1"), (.cpu, "load5"), (.cpu, "load15"): return "99.99"
         case (.memory, "free"), (.memory, "total"), (.disk, "free"), (.disk, "total"): return "999.9G"
         case (.network, "down"), (.network, "up"): return "↓99.9M"
-        case (.battery, "remaining"): return "99:59"
+        case (.battery, "remaining"), (.battery, "fullTime"): return "≈99:59"
+        case (.battery, "realCap"): return "99999mAh"
+        case (.battery, "current"): return "9999mA"
         case (.fan, "rpm"): return "9.9k"
         default: return "999"
         }
@@ -508,7 +562,7 @@ enum BarStrip {
                 if cfg.showIcon {
                     if kind == .battery, let b = s.battery {
                         drawBattery(percent: b.percent, charging: b.charging, onAC: b.onAC,
-                                    in: iconRect, tint: tint, dark: dark0)
+                                    full: b.full, in: iconRect, tint: tint, dark: dark0)
                     } else if let ic = icon(name, dark: dark0) {
                         drawIcon(ic, in: iconRect)
                     }
@@ -569,7 +623,7 @@ enum BarStrip {
 
     /// 电池：先按电量画内部填充，再把电池外框图标盖上去。
     /// 「空白位置」= 从图标左内侧到内部宽度 × 百分比。
-    private static func drawBattery(percent: Int, charging: Bool, onAC: Bool,
+    private static func drawBattery(percent: Int, charging: Bool, onAC: Bool, full: Bool,
                                     in rect: NSRect, tint: NSColor, dark: Bool) {
         let pct = min(1, max(0, Double(percent) / 100))
         // 内腔相对图标框的近似内缩（电池图标自带一圈描边与外框）
@@ -585,8 +639,8 @@ enum BarStrip {
         if let ic = icon("battery", dark: dark) {
             drawIcon(ic, in: rect)
         }
-        // 状态标识：充电 = 实心闪电；接电但未充电 = 半透明闪电；用电池 = 不画
-        let boltAlpha: CGFloat = charging ? 1.0 : (onAC ? 0.38 : 0)
+        // 状态标识：充电 = 实心闪电；接电但未充电 = 半透明闪电；已充满 / 用电池 = 不画
+        let boltAlpha: CGFloat = charging ? 1.0 : ((onAC && !full) ? 0.38 : 0)
         if boltAlpha > 0, let bolt = boltImage(dark: dark, alpha: boltAlpha) {
             let side = min(6.5, rect.height * 0.7)
             bolt.draw(in: NSRect(x: rect.maxX - side * 0.55, y: rect.maxY - side * 0.85,

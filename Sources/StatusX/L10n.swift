@@ -431,6 +431,41 @@ enum Str {
                    "Charge réelle", "Carga real", "Carga real", "Фактическая"])
     }
 
+    static var pnlCurrentCap: String {
+        L10n.pick(["Current", "当前容量", "當前容量", "현재 용량", "Aktuell",
+                   "Actuelle", "Actual", "Atual", "Текущая"])
+    }
+
+    static var pnlChargeCurrent: String {
+        L10n.pick(["Charge current", "充电电流", "充電電流", "충전 전류", "Ladestrom",
+                   "Courant", "Corriente", "Corrente", "Ток заряда"])
+    }
+
+    static var pnlFullTime: String {
+        L10n.pick(["Time to full", "充满时间", "充滿時間", "완충 시간", "Ladezeit",
+                   "Temps plein", "T. carga", "T. carga", "До полного"])
+    }
+
+    static var pnlState: String {
+        L10n.pick(["State", "状态", "狀態", "상태", "Status",
+                   "État", "Estado", "Estado", "Статус"])
+    }
+
+    static var pnlFull: String {
+        L10n.pick(["Charged", "已充满", "已充滿", "완충", "Geladen",
+                   "Chargé", "Cargada", "Carregada", "Заряжено"])
+    }
+
+    static var pnlNotCharging: String {
+        L10n.pick(["Not charging", "未充电", "未充電", "충전 안 함", "Lädt nicht",
+                   "Non en charge", "Sin carga", "Sem carregar", "Не заряжается"])
+    }
+
+    static var pnlDischarging: String {
+        L10n.pick(["On battery", "使用电池", "使用電池", "배터리 사용", "Akku",
+                   "Sur batterie", "En batería", "Na bateria", "От батареи"])
+    }
+
     static var pnlFan: String {
         L10n.pick(["Fan", "风扇", "風扇", "팬", "Lüfter",
                    "Ventilateur", "Ventilador", "Ventoinha", "Вентилятор"])
